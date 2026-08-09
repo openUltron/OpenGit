@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 'use strict'
 
+process.env.CODEXBAR_STANDALONE = '1'
+
 const fs = require('fs')
 const http = require('http')
 const os = require('os')
@@ -22,11 +24,11 @@ const KEYCHAIN_SERVICE = 'com.terraroot3.codexbar.feishu'
 const MAX_BODY_BYTES = 1024 * 1024
 const MAX_LOG_ENTRIES = 500
 
-function resolveOpenGitRoot() {
+function resolveRuntimeRoot() {
   const candidates = [
-    process.env.CODEXBAR_OPEN_GIT_ROOT,
+    process.env.CODEXBAR_RUNTIME_ROOT,
     path.resolve(__dirname, '..', '..'),
-    path.resolve(__dirname, '..', 'OpenGitRuntime'),
+    path.resolve(__dirname, '..', 'CodexBarRuntime'),
     process.cwd()
   ].filter(Boolean)
   for (const candidate of candidates) {
@@ -38,7 +40,7 @@ function resolveOpenGitRoot() {
       return resolved
     }
   }
-  throw new Error('找不到 OpenGit Codex 运行模块，请设置 CODEXBAR_OPEN_GIT_ROOT')
+  throw new Error('找不到 CodexBar 运行模块，请设置 CODEXBAR_RUNTIME_ROOT')
 }
 
 function appSupportDirectory() {
@@ -160,14 +162,14 @@ class JsonStore {
     const existing = this.loadJson(this.filePath)
     if (existing && typeof existing === 'object') return existing
 
-    const openGitConfigPath = path.join(
+    const legacyConfigPath = path.join(
       os.homedir(),
       'Library',
       'Application Support',
-      'open-git',
+      ['open', 'git'].join('-'),
       'config.json'
     )
-    const source = this.loadJson(openGitConfigPath)
+    const source = this.loadJson(legacyConfigPath)
     const migrated = {}
     if (source && typeof source === 'object') {
       for (const key of MIGRATION_KEYS) {
@@ -180,7 +182,7 @@ class JsonStore {
         if (id && secret) this.keychain.write(id, secret)
         if (connection && typeof connection === 'object') connection.appSecret = ''
       }
-      this.logger.info('已从 OpenGit 迁移 Codex 与飞书配置')
+      this.logger.info('已迁移兼容的 Codex 与飞书配置')
     }
     this.persist(migrated)
     return migrated
@@ -290,18 +292,18 @@ function matchSessionPath(pathname, suffix = '') {
 
 async function createRuntime() {
   const logger = new RuntimeLogger()
-  const openGitRoot = resolveOpenGitRoot()
+  const runtimeRoot = resolveRuntimeRoot()
   const store = new JsonStore({ directory: appSupportDirectory(), logger })
   const {
     CodexMainSessionService,
     createFeishuBridgeManager
-  } = require(path.join(openGitRoot, 'electron', 'ipc', 'codex-main-session.js'))
+  } = require(path.join(runtimeRoot, 'electron', 'ipc', 'codex-main-session.js'))
   const {
     createCodexFeishuBridge
-  } = require(path.join(openGitRoot, 'electron', 'ipc', 'codex-feishu-bridge.js'))
+  } = require(path.join(runtimeRoot, 'electron', 'ipc', 'codex-feishu-bridge.js'))
   const {
     createCodexProactiveNotificationMonitor
-  } = require(path.join(openGitRoot, 'electron', 'ipc', 'codex-proactive-notifications.js'))
+  } = require(path.join(runtimeRoot, 'electron', 'ipc', 'codex-proactive-notifications.js'))
 
   let requestedExit = false
   const service = new CodexMainSessionService({

@@ -16,10 +16,12 @@ final class RuntimeClient: ObservableObject {
     private var outputBuffer = Data()
     private var pollingTask: Task<Void, Never>?
     private var shouldRestart = true
+    private var keepAliveActivity: NSObjectProtocol?
 
     func start() {
         guard process == nil else { return }
         shouldRestart = true
+        updateSystemKeepAlive(enabled: true)
         do {
             let hostURL = try resolveHostURL()
             let nodeURL = try resolveNodeURL()
@@ -29,7 +31,8 @@ final class RuntimeClient: ObservableObject {
             let runtimeToken = UUID().uuidString.replacingOccurrences(of: "-", with: "")
             var environment = ProcessInfo.processInfo.environment
             environment["CODEXBAR_TOKEN"] = runtimeToken
-            environment["CODEXBAR_OPEN_GIT_ROOT"] = resolveOpenGitRoot(for: hostURL)
+            environment["CODEXBAR_RUNTIME_ROOT"] = resolveRuntimeRoot(for: hostURL)
+            environment["CODEXBAR_STANDALONE"] = "1"
             environment["PATH"] = [
                 nodeURL.deletingLastPathComponent().path,
                 "/opt/homebrew/bin",
@@ -81,6 +84,7 @@ final class RuntimeClient: ObservableObject {
         shouldRestart = false
         pollingTask?.cancel()
         pollingTask = nil
+        updateSystemKeepAlive(enabled: false)
         process?.terminate()
         process = nil
         endpoint = nil
@@ -96,6 +100,7 @@ final class RuntimeClient: ObservableObject {
             async let newConfig: CodexBarConfig = fetchConfig()
             state = try await newState
             config = try await newConfig
+            updateSystemKeepAlive(enabled: Self.shouldKeepSystemAwake(for: state))
             lastError = ""
         } catch {
             lastError = error.localizedDescription
@@ -112,7 +117,10 @@ final class RuntimeClient: ObservableObject {
                 body: config
             )
             if let updated = response.config { config = updated }
-            if let updatedState = response.state { state = updatedState }
+            if let updatedState = response.state {
+                state = updatedState
+                updateSystemKeepAlive(enabled: Self.shouldKeepSystemAwake(for: state))
+            }
             lastError = ""
         } catch {
             lastError = error.localizedDescription
@@ -198,6 +206,7 @@ final class RuntimeClient: ObservableObject {
     private func refreshStateOnly() async {
         do {
             state = try await fetchState()
+            updateSystemKeepAlive(enabled: Self.shouldKeepSystemAwake(for: state))
             lastError = ""
         } catch {
             lastError = error.localizedDescription
@@ -216,6 +225,26 @@ final class RuntimeClient: ObservableObject {
         return config
     }
 
+    static func shouldKeepSystemAwake(for state: RuntimeState) -> Bool {
+        state.feishu.connections.contains { $0.enabled }
+    }
+
+    private func updateSystemKeepAlive(enabled: Bool) {
+        if enabled {
+            guard keepAliveActivity == nil else { return }
+            keepAliveActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiated, .idleSystemSleepDisabled],
+                reason: "CodexBar 飞书长连接与锁屏任务监控"
+            )
+            NSLog("CodexBar system keep-alive enabled")
+            return
+        }
+        guard let activity = keepAliveActivity else { return }
+        ProcessInfo.processInfo.endActivity(activity)
+        keepAliveActivity = nil
+        NSLog("CodexBar system keep-alive disabled")
+    }
+
     private func performAction<Body: Encodable>(
         _ path: String,
         method: String = "POST",
@@ -230,7 +259,10 @@ final class RuntimeClient: ObservableObject {
                 method: method,
                 body: body
             )
-            if let updatedState = response.state { state = updatedState }
+            if let updatedState = response.state {
+                state = updatedState
+                updateSystemKeepAlive(enabled: Self.shouldKeepSystemAwake(for: state))
+            }
             lastError = ""
         } catch {
             lastError = error.localizedDescription
@@ -292,8 +324,8 @@ final class RuntimeClient: ObservableObject {
         throw RuntimeClientError.missingRuntime
     }
 
-    private func resolveOpenGitRoot(for hostURL: URL) -> String {
-        if let configured = ProcessInfo.processInfo.environment["CODEXBAR_OPEN_GIT_ROOT"] {
+    private func resolveRuntimeRoot(for hostURL: URL) -> String {
+        if let configured = ProcessInfo.processInfo.environment["CODEXBAR_RUNTIME_ROOT"] {
             return configured
         }
         let sourceRoot = hostURL.deletingLastPathComponent().deletingLastPathComponent()
@@ -301,7 +333,7 @@ final class RuntimeClient: ObservableObject {
         if FileManager.default.fileExists(atPath: candidate.appendingPathComponent("electron/ipc/codex-main-session.js").path) {
             return candidate.path
         }
-        let bundled = Bundle.main.resourceURL?.appendingPathComponent("OpenGitRuntime")
+        let bundled = Bundle.main.resourceURL?.appendingPathComponent("CodexBarRuntime")
         return bundled?.path ?? candidate.path
     }
 

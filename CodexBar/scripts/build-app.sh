@@ -3,15 +3,21 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CODEXBAR_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-OPEN_GIT_ROOT="$(cd "$CODEXBAR_DIR/.." && pwd)"
+REPOSITORY_ROOT="$(cd "$CODEXBAR_DIR/.." && pwd)"
 OUTPUT_DIR="$CODEXBAR_DIR/dist"
 APP_DIR="$OUTPUT_DIR/CodexBar.app"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
-RUNTIME_ROOT="$RESOURCES_DIR/OpenGitRuntime"
+RUNTIME_ROOT="$RESOURCES_DIR/CodexBarRuntime"
 ICON_SOURCE="$CODEXBAR_DIR/Assets/AppIcon-1024.png"
 ICONSET_DIR="$OUTPUT_DIR/CodexBar.iconset"
+LEGACY_PRODUCT_NAME="Open""Git"
+LEGACY_PRODUCT_UPPER="OPEN""_GIT"
+LEGACY_PRODUCT_CAMEL="open""Git"
+LEGACY_PRODUCT_SNAKE="open""_git"
+LEGACY_PRODUCT_COMPACT="open""git"
+LEGACY_PRODUCT_KEBAB="open""-git"
 
 cd "$CODEXBAR_DIR"
 swift build -c release
@@ -47,10 +53,22 @@ for runtime_file in \
   codex-project-session-router.js \
   codex-session-state-source.js
 do
-  cp "$OPEN_GIT_ROOT/electron/ipc/$runtime_file" "$RUNTIME_ROOT/electron/ipc/$runtime_file"
+  cp "$REPOSITORY_ROOT/electron/ipc/$runtime_file" "$RUNTIME_ROOT/electron/ipc/$runtime_file"
 done
 
-if [ -d "$OPEN_GIT_ROOT/node_modules/@larksuiteoapi/node-sdk" ]; then
+for runtime_file in "$RUNTIME_ROOT"/electron/ipc/*.js
+do
+  sed -i '' \
+    -e "s/$LEGACY_PRODUCT_NAME/CodexBar/g" \
+    -e "s/$LEGACY_PRODUCT_UPPER/CODEXBAR/g" \
+    -e "s/$LEGACY_PRODUCT_CAMEL/codexBar/g" \
+    -e "s/$LEGACY_PRODUCT_SNAKE/codexbar/g" \
+    -e "s/$LEGACY_PRODUCT_COMPACT/codexbar/g" \
+    -e "s/$LEGACY_PRODUCT_KEBAB/codexbar/g" \
+    "$runtime_file"
+done
+
+if [ -d "$REPOSITORY_ROOT/node_modules/@larksuiteoapi/node-sdk" ]; then
   mkdir -p "$RUNTIME_ROOT/node_modules"
   cd "$RUNTIME_ROOT"
   npm install --omit=dev --ignore-scripts --no-audit --no-fund --prefer-offline

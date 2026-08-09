@@ -14,6 +14,15 @@ const SOURCE_KINDS = Object.freeze([
   'exec',
   'appServer'
 ])
+const CODEXBAR_STANDALONE = process.env.CODEXBAR_STANDALONE === '1'
+const HOST_PRODUCT_NAME = CODEXBAR_STANDALONE ? 'CodexBar' : 'OpenGit'
+const HOST_TASK_SOURCE = CODEXBAR_STANDALONE ? 'codexbar' : 'open_git'
+const HOST_TASK_STATUS_TOOL = CODEXBAR_STANDALONE
+  ? 'get_codexbar_task_status'
+  : 'get_open_git_task_status'
+const HOST_RESTART_TOOL = CODEXBAR_STANDALONE
+  ? 'restart_codexbar'
+  : 'restart_open_git'
 
 const CODEX_PROJECT_DYNAMIC_TOOLS = Object.freeze([
   {
@@ -44,7 +53,7 @@ const CODEX_PROJECT_DYNAMIC_TOOLS = Object.freeze([
     type: 'function',
     name: 'bind_codex_project',
     description: [
-      '把项目绑定为当前 OpenGit 或飞书会话的默认项目。',
+      `把项目绑定为当前 ${HOST_PRODUCT_NAME} 或飞书会话的默认项目。`,
       '后续用户未明确点名项目的项目任务会默认路由到该项目。',
       '优先按 projectQuery 查找已有 Codex 项目会话；没有旧会话时必须提供存在的项目绝对路径。'
     ].join(''),
@@ -67,7 +76,7 @@ const CODEX_PROJECT_DYNAMIC_TOOLS = Object.freeze([
   {
     type: 'function',
     name: 'get_codex_project_binding',
-    description: '查询当前 OpenGit 或飞书会话绑定的默认项目。',
+    description: `查询当前 ${HOST_PRODUCT_NAME} 或飞书会话绑定的默认项目。`,
     inputSchema: {
       type: 'object',
       properties: {},
@@ -77,7 +86,7 @@ const CODEX_PROJECT_DYNAMIC_TOOLS = Object.freeze([
   {
     type: 'function',
     name: 'unbind_codex_project',
-    description: '解除当前 OpenGit 或飞书会话的默认项目绑定。',
+    description: `解除当前 ${HOST_PRODUCT_NAME} 或飞书会话的默认项目绑定。`,
     inputSchema: {
       type: 'object',
       properties: {},
@@ -86,9 +95,9 @@ const CODEX_PROJECT_DYNAMIC_TOOLS = Object.freeze([
   },
   {
     type: 'function',
-    name: 'get_open_git_task_status',
+    name: HOST_TASK_STATUS_TOOL,
     description: [
-      '查询当前 OpenGit 或飞书会话中正在执行、分发或排队的任务状态。',
+      `查询当前 ${HOST_PRODUCT_NAME} 或飞书会话中正在执行、分发或排队的任务状态。`,
       '用户问“当前任务状态”“刚才任务到哪了”“还在执行或排队吗”时调用。',
       '这是主会话协调查询，不得改用 dispatch_codex_project_task，也不会向项目会话发送新消息。'
     ].join(''),
@@ -102,9 +111,9 @@ const CODEX_PROJECT_DYNAMIC_TOOLS = Object.freeze([
     type: 'function',
     name: 'list_running_codex_tasks',
     description: [
-      '查询这台电脑上所有正在执行的 Codex 任务，不限于当前 OpenGit 或飞书会话。',
+      `查询这台电脑上所有正在执行的 Codex 任务，不限于当前 ${HOST_PRODUCT_NAME} 或飞书会话。`,
       '用户问“所有进行中的 Codex 任务”“有哪些任务正在跑”“全局任务状态”时调用。',
-      '该工具会合并 OpenGit 内部任务与 Codex 原生未结束 turn；不得用当前会话任务为 0 推断全局任务为 0。',
+      `该工具会合并 ${HOST_PRODUCT_NAME} 内部任务与 Codex 原生未结束 turn；不得用当前会话任务为 0 推断全局任务为 0。`,
       '这是只读查询，不会恢复、终止或向其他会话发送消息。'
     ].join(''),
     inputSchema: {
@@ -115,11 +124,11 @@ const CODEX_PROJECT_DYNAMIC_TOOLS = Object.freeze([
   },
   {
     type: 'function',
-    name: 'restart_open_git',
+    name: HOST_RESTART_TOOL,
     description: [
-      '仅当用户明确要求重启整个 OpenGit 桌面应用时调用。',
-      '不要把重启 Codex server、飞书连接、终端或项目任务理解为重启 OpenGit。',
-      '调用后会等待当前回复完成，再停止 OpenGit 内的后台服务并重新启动应用；其他正在运行的 OpenGit 任务会被中断。'
+      `仅当用户明确要求重启整个 ${HOST_PRODUCT_NAME} 应用时调用。`,
+      `不要把重启 Codex server、飞书连接、终端或项目任务理解为重启 ${HOST_PRODUCT_NAME}。`,
+      `调用后会等待当前回复完成，再停止 ${HOST_PRODUCT_NAME} 内的后台服务并重新启动应用；其他正在运行的 ${HOST_PRODUCT_NAME} 任务会被中断。`
     ].join(''),
     inputSchema: {
       type: 'object',
@@ -133,10 +142,10 @@ const CODEX_PROJECT_DYNAMIC_TOOLS = Object.freeze([
     description: [
       '把项目任务路由到该项目未归档的 Codex 会话；这是飞书项目执行请求的必经入口。',
       '仅用于需要读取、分析、修改、测试、构建、提交、发布或继续处理项目工作的指令。',
-      '当前任务状态、执行进度、排队情况、会话状态、项目绑定、监控或 OpenGit/飞书控制查询都不是项目任务，禁止调用本工具。',
+      `当前任务状态、执行进度、排队情况、会话状态、项目绑定、监控或 ${HOST_PRODUCT_NAME}/飞书控制查询都不是项目任务，禁止调用本工具。`,
       '会话绑定只提供项目任务的默认目标，不代表每条消息都应路由到项目。',
       '同等项目匹配度下优先选择正在执行的会话并自动排队，空闲后继续使用同一个会话；没有执行中会话时才使用最近的旧会话。',
-      '只要项目存在旧会话，就绝不新开项目会话、steer 或在 OpenGit 路由会话里代执行。',
+      `只要项目存在旧会话，就绝不新开项目会话、steer 或在 ${HOST_PRODUCT_NAME} 路由会话里代执行。`,
       'projectQuery 省略时使用当前会话绑定的默认项目；用户明确点名其他项目时传入该项目，不会改变原绑定。',
       '如果项目没有旧会话，只有提供可用的绝对 cwd 后才会新建独立项目会话。'
     ].join(''),
@@ -483,7 +492,7 @@ class CodexProjectSessionRouter {
     activeTask
   } = {}) {
     const session = this.getOriginSession(activeTask)
-    if (!session) throw new Error('找不到要绑定项目的 OpenGit 会话')
+    if (!session) throw new Error(`找不到要绑定项目的 ${HOST_PRODUCT_NAME} 会话`)
     const normalizedQuery = String(projectQuery || '').trim()
     if (!normalizedQuery) throw new Error('请提供要绑定的项目名或绝对路径')
 
@@ -540,7 +549,7 @@ class CodexProjectSessionRouter {
     if (!session) {
       return {
         status: 'session_not_found',
-        message: '找不到当前 OpenGit 或飞书会话。'
+        message: `找不到当前 ${HOST_PRODUCT_NAME} 或飞书会话。`
       }
     }
     const activeTasks = (
@@ -611,7 +620,7 @@ class CodexProjectSessionRouter {
           text: compactText(task?.text, 160),
           state: routeStatus === 'queued' ? 'queued' : 'running',
           phase: routeStatus || 'running',
-          source: 'open_git',
+          source: HOST_TASK_SOURCE,
           projectQuery: String(
             task?.projectRoute?.projectQuery || ''
           ).trim(),
@@ -627,7 +636,7 @@ class CodexProjectSessionRouter {
           title: compactText(session?.title || task?.text, 100),
           text: compactText(task?.text, 160),
           state: 'queued',
-          source: 'open_git',
+          source: HOST_TASK_SOURCE,
           projectQuery: '',
           createdAt: Number(task?.createdAt) || 0,
           updatedAt: 0
@@ -827,7 +836,7 @@ class CodexProjectSessionRouter {
 
   unbindProject(activeTask = {}) {
     const session = this.getOriginSession(activeTask)
-    if (!session) throw new Error('找不到要解除项目绑定的 OpenGit 会话')
+    if (!session) throw new Error(`找不到要解除项目绑定的 ${HOST_PRODUCT_NAME} 会话`)
     const previousBinding = this.service.clearProjectBinding(session.id)
     return previousBinding
       ? {
@@ -986,7 +995,7 @@ class CodexProjectSessionRouter {
       String(params.threadId || '').trim()
     )
     if (!activeTask) {
-      return toolResponse('找不到发起项目路由的 OpenGit 主会话。', false)
+      return toolResponse(`找不到发起项目路由的 ${HOST_PRODUCT_NAME} 主会话。`, false)
     }
 
     try {
@@ -1026,13 +1035,13 @@ class CodexProjectSessionRouter {
       if (tool === 'unbind_codex_project') {
         return toolResponse(this.unbindProject(activeTask))
       }
-      if (tool === 'get_open_git_task_status') {
+      if (tool === HOST_TASK_STATUS_TOOL || tool === 'get_open_git_task_status') {
         return toolResponse(this.getOpenGitTaskStatus(activeTask))
       }
       if (tool === 'list_running_codex_tasks') {
         return toolResponse(await this.listRunningCodexTasks(activeTask))
       }
-      if (tool === 'restart_open_git') {
+      if (tool === HOST_RESTART_TOOL || tool === 'restart_open_git') {
         return toolResponse(
           this.service.requestApplicationRestart(activeTask)
         )
@@ -1046,7 +1055,7 @@ class CodexProjectSessionRouter {
             status: 'coordinator_status_query',
             message: globalQuery
               ? '这是全局 Codex 任务状态查询，不应分发到项目会话；请调用 list_running_codex_tasks。'
-              : '这是当前 OpenGit 会话的任务状态查询，不应分发到项目会话；请调用 get_open_git_task_status。'
+              : `这是当前 ${HOST_PRODUCT_NAME} 会话的任务状态查询，不应分发到项目会话；请调用 ${HOST_TASK_STATUS_TOOL}。`
           })
         }
         return toolResponse(await this.dispatchProjectTask({
@@ -1057,7 +1066,7 @@ class CodexProjectSessionRouter {
           activeTask
         }))
       }
-      return toolResponse(`OpenGit 不支持动态工具：${tool}`, false)
+      return toolResponse(`${HOST_PRODUCT_NAME} 不支持动态工具：${tool}`, false)
     } catch (error) {
       return toolResponse(error?.message || String(error), false)
     }

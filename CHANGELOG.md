@@ -16,6 +16,9 @@ From this file onward:
 
 ### Fixed
 
+- 修复关闭工作台窗口或飞书长连接重建期间已收到的 Codex 任务无法回传回复的问题；CodexBar 现会在任一机器人启用期间持续阻止 App Nap 与空闲系统睡眠，并为回复保留独立的飞书发送客户端。
+- CodexBar 的界面文案、后台提示词、动态工具和会话名称改为独立品牌，不再向用户或 Codex 暴露 OpenGit 名称。
+
 ### Refactored
 
 ### Docs

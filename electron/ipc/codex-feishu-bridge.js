@@ -341,6 +341,30 @@ function createCodexFeishuBridge({
     notifyStatus()
   }
 
+  const createApiClient = () => {
+    const config = getConfig?.() || {}
+    const appId = String(config.appId || '').trim()
+    const appSecret = String(config.appSecret || '').trim()
+    if (!appId || !appSecret) {
+      throw new Error('请填写飞书 App ID 和 App Secret')
+    }
+    lark ||= require('@larksuiteoapi/node-sdk')
+    return new lark.Client({
+      appId,
+      appSecret,
+      appType: lark.AppType.SelfBuild,
+      domain: lark.Domain.Feishu,
+      loggerLevel: lark.LoggerLevel?.error
+    })
+  }
+
+  // WebSocket recovery may clear the shared client while an event from the old
+  // dispatcher is still being delivered. Replies use a request-scoped client so
+  // an in-flight Codex turn can always finish sending through Feishu's REST API.
+  const resolveOutboundClient = (preferredClient = null) => (
+    preferredClient || apiClient || createApiClient()
+  )
+
   const pruneSeenMessages = () => {
     const cutoff = Date.now() - MESSAGE_DEDUP_TTL_MS
     for (const [messageId, timestamp] of seenMessages) {
@@ -358,9 +382,9 @@ function createCodexFeishuBridge({
     return false
   }
 
-  const sendMarkdown = async (chatId, markdown, client = apiClient) => {
-    if (!client) throw new Error('飞书消息客户端未连接')
-    const response = await client.im.v1.message.create({
+  const sendMarkdown = async (chatId, markdown, client = null) => {
+    const outboundClient = resolveOutboundClient(client)
+    const response = await outboundClient.im.v1.message.create({
       params: { receive_id_type: 'chat_id' },
       data: {
         receive_id: chatId,
@@ -381,7 +405,7 @@ function createCodexFeishuBridge({
     return response
   }
 
-  const sendChunks = async (chatId, text, client = apiClient) => {
+  const sendChunks = async (chatId, text, client = null) => {
     const chunks = splitFeishuText(text)
     for (const [index, chunk] of chunks.entries()) {
       const prefix = chunks.length > 1 ? `[${index + 1}/${chunks.length}] ` : ''
@@ -458,7 +482,7 @@ function createCodexFeishuBridge({
   }
 
   const processInstruction = async (payload) => {
-    const reactionClient = apiClient
+    const reactionClient = resolveOutboundClient()
     let typingReactionId = ''
     let attachmentWorkspace = null
     let realtimeReplyChain = Promise.resolve()
@@ -663,13 +687,7 @@ function createCodexFeishuBridge({
       pruneExpiredAttachmentWorkspaces()
       lark ||= require('@larksuiteoapi/node-sdk')
       installSafeWebSocketTerminateGuard(require('ws'))
-      apiClient = new lark.Client({
-        appId,
-        appSecret,
-        appType: lark.AppType.SelfBuild,
-        domain: lark.Domain.Feishu,
-        loggerLevel: lark.LoggerLevel?.error
-      })
+      apiClient = createApiClient()
       botOpenId = await resolveFeishuBotOpenId(apiClient)
       const dispatcher = new lark.EventDispatcher({}).register({
         'im.message.receive_v1': handleMessageEvent
@@ -738,10 +756,7 @@ function createCodexFeishuBridge({
     if (!normalizedChatId || !normalizedMessage) {
       throw new Error('主动通知缺少 chat_id 或消息内容')
     }
-    if (!apiClient || !wsClient) {
-      throw new Error('飞书长连接尚未就绪')
-    }
-    return sendChunks(normalizedChatId, normalizedMessage, apiClient)
+    return sendChunks(normalizedChatId, normalizedMessage)
   }
 
   return {

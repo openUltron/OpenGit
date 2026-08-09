@@ -640,6 +640,30 @@ await bridge.sendProactiveNotification(
 )
 assert.equal(sentMessagePayloads.at(-1).receiveId, 'oc_proactive_bound')
 assert.match(sentMessages.at(-1), /Codex 任务完成/)
+
+const staleMessageHandler = registeredHandlers['im.message.receive_v1']
 await bridge.stop()
+const messagesBeforeStaleEvent = sentMessages.length
+await staleMessageHandler({
+  sender: {
+    sender_id: { open_id: 'ou_sender' },
+    sender_type: 'user'
+  },
+  message: {
+    message_id: 'om_reconnect_race',
+    chat_id: 'oc_private',
+    chat_type: 'p2p',
+    message_type: 'text',
+    content: JSON.stringify({ text: '重连期间也要回复' })
+  }
+})
+for (let index = 0; index < 50 && sentMessages.length === messagesBeforeStaleEvent; index += 1) {
+  await new Promise((resolve) => setTimeout(resolve, 20))
+}
+assert.equal(
+  sentMessages.at(-1),
+  '任务总结',
+  'an event already queued by the old WebSocket must still reply after reconnect clears the shared client'
+)
 
 console.log('codex feishu bridge assertions passed')

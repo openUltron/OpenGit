@@ -1,6 +1,6 @@
 # CodexBar
 
-CodexBar 是 OpenGit Codex + 飞书能力的轻量 macOS 状态栏客户端。它不提供聊天输入框，只负责配置、运行状态和会话控制。
+CodexBar 是连接 Codex 与飞书的轻量 macOS 状态栏客户端。它不提供聊天输入框，只负责配置、运行状态和会话控制。
 
 ## 能力
 
@@ -18,7 +18,7 @@ CodexBar 是 OpenGit Codex + 飞书能力的轻量 macOS 状态栏客户端。�
 ~/Library/Application Support/CodexBar/store.json
 ```
 
-第一次启动会从 OpenGit 的本机配置迁移机器人、会话与监控状态。
+第一次启动会自动迁移本机已有的兼容机器人、会话与监控配置。
 
 ## 开发
 
@@ -27,7 +27,7 @@ cd CodexBar
 swift run
 ```
 
-CodexBar 使用本机 Node.js 启动后台宿主，并复用仓库中的 OpenGit Codex 模块。
+CodexBar 使用本机 Node.js 启动独立后台宿主。
 
 ## 构建应用
 
@@ -36,4 +36,4 @@ bash CodexBar/scripts/build-app.sh
 open CodexBar/dist/CodexBar.app
 ```
 
-产物会内置 OpenGit Codex 运行模块和飞书 Node 依赖，但仍使用本机 Node.js 与 Codex CLI，因此不引入 Electron、Chromium 或 ffmpeg。
+产物会内置 CodexBar 运行模块和飞书 Node 依赖，但仍使用本机 Node.js 与 Codex CLI，因此不引入 Electron、Chromium 或 ffmpeg。

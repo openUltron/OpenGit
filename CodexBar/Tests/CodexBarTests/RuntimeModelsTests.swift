@@ -29,7 +29,7 @@ final class RuntimeModelsTests: XCTestCase {
         XCTAssertEqual(state.account?.planType, "pro")
     }
 
-    func testDecodesProjectBindingFromOpenGitShape() throws {
+    func testDecodesProjectBindingFromRuntimeShape() throws {
         let data = Data(#"""
         {
           "id":"feishu:one",
@@ -54,4 +54,17 @@ final class RuntimeModelsTests: XCTestCase {
         let session = try JSONDecoder().decode(CodexSession.self, from: data)
         XCTAssertEqual(session.projectBinding?.cwd, "/workspace/api-go")
     }
+
+    @MainActor
+    func testEnabledFeishuConnectionRequiresSystemKeepAlive() {
+        var state = RuntimeState()
+        XCTAssertFalse(RuntimeClient.shouldKeepSystemAwake(for: state))
+
+        state.feishu.connections = [
+            FeishuConnectionState(id: "bot-1", enabled: true),
+            FeishuConnectionState(id: "bot-2", enabled: false)
+        ]
+        XCTAssertTrue(RuntimeClient.shouldKeepSystemAwake(for: state))
+    }
+
 }

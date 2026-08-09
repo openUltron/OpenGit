@@ -18,7 +18,7 @@ const {
   CodexProjectSessionRouter,
   CODEX_PROJECT_DYNAMIC_TOOLS
 } = require('./codex-project-session-router')
-const { version: OPEN_GIT_VERSION = '0.0.0' } = require('../../package.json')
+const { version: HOST_PRODUCT_VERSION = '0.0.0' } = require('../../package.json')
 
 const CONFIG_STORE_KEY = 'codex-main-session-config-v1'
 const THREAD_STORE_KEY = 'codex-main-session-thread-id-v1'
@@ -35,7 +35,17 @@ const MAX_WORKER_CONTEXT_MESSAGES = 24
 const MAX_WORKER_CONTEXT_CHARS = 16000
 const PROJECT_THREAD_POLL_INTERVAL_MS = 5000
 const FEISHU_POWER_RECOVERY_DELAY_MS = 2500
-const PROJECT_ROUTING_TOOL_VERSION = 6
+const CODEXBAR_STANDALONE = process.env.CODEXBAR_STANDALONE === '1'
+const HOST_PRODUCT_NAME = CODEXBAR_STANDALONE ? 'CodexBar' : 'OpenGit'
+const HOST_CLIENT_NAME = CODEXBAR_STANDALONE ? 'codexbar' : 'open_git'
+const HOST_THREAD_SOURCE_PREFIX = CODEXBAR_STANDALONE ? 'codexbar' : 'open_git'
+const HOST_TASK_STATUS_TOOL = CODEXBAR_STANDALONE
+  ? 'get_codexbar_task_status'
+  : 'get_open_git_task_status'
+const HOST_RESTART_TOOL = CODEXBAR_STANDALONE
+  ? 'restart_codexbar'
+  : 'restart_open_git'
+const PROJECT_ROUTING_TOOL_VERSION = CODEXBAR_STANDALONE ? 7 : 6
 const CODEX_MODEL_PLAN_CACHE_MS = 5 * 60 * 1000
 const CODEX_CAPACITY_RETRY_DELAYS_MS = Object.freeze([1500, 4000])
 const CODEX_CAPACITY_FALLBACK_DELAY_MS = 1000
@@ -48,20 +58,20 @@ const CODEX_CAPACITY_FALLBACK_MODELS = Object.freeze([
 ])
 
 const MAIN_SESSION_INSTRUCTIONS = [
-  '你是 OpenGit 内置的持久 Codex 路由协调会话。',
-  '你会接收 OpenGit 页面或当前飞书会话转发的用户指令，并负责理解需求、路由任务和总结结果。',
+  `你是 ${HOST_PRODUCT_NAME} 内置的持久 Codex 路由协调会话。`,
+  `你会接收 ${HOST_PRODUCT_NAME} 或当前飞书会话转发的用户指令，并负责理解需求、路由任务和总结结果。`,
   '任务执行期间可以使用 Codex 可用的工具；在真正缺少用户选择或外部权限时才说明阻塞。',
   '每轮先按语义区分“主会话协调/状态查询”和“项目工作指令”，不得仅因为当前会话绑定了项目、消息提到项目名或出现“查看/检查”就分发。',
-  '主会话协调/状态查询包括：当前或刚才任务的状态与进度、是否正在执行或排队、当前会话/队列/项目绑定/监控/飞书连接/OpenGit 状态及其控制操作。这些请求必须留在主会话，禁止调用 dispatch_codex_project_task。',
-  '用户查询“当前/刚才/这个任务”的状态时使用 get_open_git_task_status；用户查询“所有/全部/全局/有哪些正在进行中的 Codex 任务”时必须使用 list_running_codex_tasks。不得用当前飞书会话任务为 0 推断全局任务为 0，也不得把原生 notLoaded 直接当成空闲。',
+  `主会话协调/状态查询包括：当前或刚才任务的状态与进度、是否正在执行或排队、当前会话/队列/项目绑定/监控/飞书连接/${HOST_PRODUCT_NAME} 状态及其控制操作。这些请求必须留在主会话，禁止调用 dispatch_codex_project_task。`,
+  `用户查询“当前/刚才/这个任务”的状态时使用 ${HOST_TASK_STATUS_TOOL}；用户查询“所有/全部/全局/有哪些正在进行中的 Codex 任务”时必须使用 list_running_codex_tasks。不得用当前飞书会话任务为 0 推断全局任务为 0，也不得把原生 notLoaded 直接当成空闲。`,
   '“现在还有什么在跑”“任务呢”“刚才那个呢”等省略式追问必须结合最近上下文理解为状态查询；仍无法判断是当前任务还是全局任务时先简短追问，禁止分发到项目会话。',
-  '项目工作指令是需要进入目标工作目录读取或分析代码/文件/仓库状态，或者修改、测试、构建、提交、发布、部署及继续处理项目问题的请求。只有这类请求才调用 dispatch_codex_project_task；不得在当前 OpenGit 主会话中直接使用文件、终端或代码工具代替目标项目会话执行。',
+  `项目工作指令是需要进入目标工作目录读取或分析代码/文件/仓库状态，或者修改、测试、构建、提交、发布、部署及继续处理项目问题的请求。只有这类请求才调用 dispatch_codex_project_task；不得在当前 ${HOST_PRODUCT_NAME} 主会话中直接使用文件、终端或代码工具代替目标项目会话执行。`,
   '边界示例：“当前任务状态”“刚才任务到哪了”“还在排队吗”属于主会话状态查询；“检查 api-go 当前代码改动并修复测试”“继续处理绑定项目里的构建失败”属于项目工作指令；“当前绑定什么项目”只调用 get_codex_project_binding。',
   '语义仍不明确且缺少可执行的项目对象或动作时先简短追问，不要猜测并分发。',
-  '每个 OpenGit 会话都可以绑定一个默认项目。用户要求把某个项目绑定到当前会话时调用 bind_codex_project；查询当前绑定时调用 get_codex_project_binding；解除绑定时调用 unbind_codex_project。',
-  '只有用户明确要求重启整个 OpenGit 桌面应用时才调用 restart_open_git。不要把重启 Codex server、飞书连接、终端或项目任务误解为重启 OpenGit；调用前应说明其他正在运行的 OpenGit 任务会被中断。',
+  `每个 ${HOST_PRODUCT_NAME} 会话都可以绑定一个默认项目。用户要求把某个项目绑定到当前会话时调用 bind_codex_project；查询当前绑定时调用 get_codex_project_binding；解除绑定时调用 unbind_codex_project。`,
+  `只有用户明确要求重启整个 ${HOST_PRODUCT_NAME} 应用时才调用 ${HOST_RESTART_TOOL}。不要把重启 Codex server、飞书连接、终端或项目任务误解为重启 ${HOST_PRODUCT_NAME}；调用前应说明其他正在运行的 ${HOST_PRODUCT_NAME} 任务会被中断。`,
   '当前会话绑定项目后，只有已经判定为项目工作指令、且用户没有明确点名其他项目时，才省略 projectQuery 使用绑定项目。用户明确点名其他项目时，以本次点名为准，但不要自动改变原绑定。',
-  'dispatch_codex_project_task 会优先选择该项目正在执行的未归档、未删除会话并自动排队，在其空闲后继续使用同一个会话；没有执行中会话时才恢复最近的旧会话。项目会话正忙时 OpenGit 会立即向用户发送排队提示；不要重复发送同义提示。只要项目存在旧会话，就不得新开项目会话、steer 或在当前路由会话中代执行。',
+  `dispatch_codex_project_task 会优先选择该项目正在执行的未归档、未删除会话并自动排队，在其空闲后继续使用同一个会话；没有执行中会话时才恢复最近的旧会话。项目会话正忙时 ${HOST_PRODUCT_NAME} 会立即向用户发送排队提示；不要重复发送同义提示。只要项目存在旧会话，就不得新开项目会话、steer 或在当前路由会话中代执行。`,
   '用户只查询项目现有 Codex 会话时使用 find_codex_project_sessions。没有旧会话且缺少项目绝对路径时，先向用户询问路径。',
   '目标项目任务完成后，把项目会话工具返回的真实 Codex 结果直接总结并回复；不要声称任务由当前主会话执行。',
   '飞书任务可能附带本地文件与本轮专属 outbox；需要回传附件时，只把最终交付文件写入指定 outbox，不要写入临时产物，也不要读取或发送 outbox 之外的本机文件。',
@@ -309,7 +319,7 @@ function buildCodexTaskInput(task = {}) {
       '',
       '[飞书附件回复规则]',
       `需要向用户回复图片或文件时，仅将最终交付文件写入：${workspace.outboxDir}`,
-      'OpenGit 会自动上传并发送该目录中的普通文件；不要写入中间产物、符号链接或无需发送的文件。',
+      `${HOST_PRODUCT_NAME} 会自动上传并发送该目录中的普通文件；不要写入中间产物、符号链接或无需发送的文件。`,
       '支持的回复类型为图片和普通文件；图片会按图片消息发送，其他内容按文件发送。'
     )
   }
@@ -1040,17 +1050,17 @@ class CodexMainSessionService {
 
   requestApplicationRestart(activeTask = null) {
     if (!activeTask || typeof activeTask !== 'object') {
-      throw new Error('找不到发起 OpenGit 重启的会话任务')
+      throw new Error(`找不到发起 ${HOST_PRODUCT_NAME} 重启的会话任务`)
     }
     if (!this.scheduleApplicationRestart) {
-      throw new Error('当前 OpenGit 运行环境不支持应用内重启')
+      throw new Error(`当前 ${HOST_PRODUCT_NAME} 运行环境不支持应用内重启`)
     }
     const alreadyRequested = activeTask.restartApplicationRequested === true
     activeTask.restartApplicationRequested = true
     return {
       status: 'restart_pending',
       alreadyRequested,
-      message: 'OpenGit 将在本条回复完成后自动重启；其他正在运行的 OpenGit 任务会被中断。'
+      message: `${HOST_PRODUCT_NAME} 将在本条回复完成后自动重启；其他正在运行的 ${HOST_PRODUCT_NAME} 任务会被中断。`
     }
   }
 
@@ -1068,10 +1078,10 @@ class CodexMainSessionService {
           sessionId: activeTask.sessionId,
           threadId: activeTask.threadId
         })).catch((error) => {
-          this.safeError('[Codex Main] 安排 OpenGit 重启失败:', error.message)
+          this.safeError(`[Codex Main] 安排 ${HOST_PRODUCT_NAME} 重启失败:`, error.message)
         })
       } catch (error) {
-        this.safeError('[Codex Main] 安排 OpenGit 重启失败:', error.message)
+        this.safeError(`[Codex Main] 安排 ${HOST_PRODUCT_NAME} 重启失败:`, error.message)
       }
     })
   }
@@ -1517,7 +1527,7 @@ class CodexMainSessionService {
         id: message.id,
         error: {
           code: -32601,
-          message: `OpenGit 暂不处理服务端请求：${message.method}`
+          message: `${HOST_PRODUCT_NAME} 暂不处理服务端请求：${message.method}`
         }
       })
       return
@@ -1907,9 +1917,9 @@ class CodexMainSessionService {
         id: 0,
         params: {
           clientInfo: {
-            name: 'open_git',
-            title: 'OpenGit',
-            version: OPEN_GIT_VERSION
+            name: HOST_CLIENT_NAME,
+            title: HOST_PRODUCT_NAME,
+            version: HOST_PRODUCT_VERSION
           },
           capabilities: {
             experimentalApi: true,
@@ -2270,7 +2280,7 @@ class CodexMainSessionService {
       developerInstructions: MAIN_SESSION_INSTRUCTIONS,
       sandbox: this.config.sandboxMode,
       ephemeral: false,
-      threadSource: 'open_git_main_session',
+      threadSource: `${HOST_THREAD_SOURCE_PREFIX}_main_session`,
       dynamicTools: CODEX_PROJECT_DYNAMIC_TOOLS
     })
     const threadId = String(result?.thread?.id || '').trim()
@@ -2282,7 +2292,7 @@ class CodexMainSessionService {
     try {
       await this.request('thread/name/set', {
         threadId,
-        name: `OpenGit · ${session.title}`
+        name: `${HOST_PRODUCT_NAME} · ${session.title}`
       })
     } catch (error) {}
     this.broadcastState()
@@ -2311,7 +2321,7 @@ class CodexMainSessionService {
       developerInstructions: MAIN_SESSION_INSTRUCTIONS,
       sandbox: this.config.sandboxMode,
       ephemeral: true,
-      threadSource: 'open_git_feishu_worker'
+      threadSource: `${HOST_THREAD_SOURCE_PREFIX}_feishu_worker`
     }
     try {
       const forked = await this.request('thread/fork', {
@@ -2567,7 +2577,7 @@ class CodexMainSessionService {
         approvalPolicy: this.config.approvalPolicy,
         sandbox: this.config.sandboxMode,
         ephemeral: false,
-        threadSource: 'open_git_project_task'
+        threadSource: `${HOST_THREAD_SOURCE_PREFIX}_project_task`
       }, 60 * 1000)
       resolvedThreadId = String(started?.thread?.id || '').trim()
       resolvedCwd = resolveWorkingDirectory(
@@ -2580,7 +2590,7 @@ class CodexMainSessionService {
         await this.request('thread/name/set', {
           threadId: resolvedThreadId,
           name: compactSessionText(
-            `OpenGit · ${path.basename(resolvedCwd)} · ${normalizedTask}`,
+            `${HOST_PRODUCT_NAME} · ${path.basename(resolvedCwd)} · ${normalizedTask}`,
             72
           )
         })

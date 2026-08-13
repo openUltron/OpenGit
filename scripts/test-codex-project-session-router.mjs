@@ -58,77 +58,23 @@ for (const text of [
   )
 }
 
-const mainThread = {
-  id: 'thread-main',
-  name: 'OpenGit 飞书主会话',
-  preview: '协调任务',
-  cwd: '/tmp/OpenGit',
-  ephemeral: false,
-  parentThreadId: null,
-  recencyAt: 500,
-  status: { type: 'idle' },
-  source: 'appServer'
-}
-const runningApiThread = {
-  id: 'thread-api-running',
-  name: 'api-go 接口修复',
-  preview: '检查支付接口',
-  cwd: '/tmp/api-go',
-  ephemeral: false,
-  parentThreadId: null,
-  recencyAt: 400,
-  status: {
-    type: 'active',
-    activeFlags: []
-  },
-  source: 'vscode'
-}
-const idleApiThread = {
-  id: 'thread-api-idle',
-  name: 'api-go 旧任务',
-  preview: '历史任务',
-  cwd: '/tmp/api-go',
-  ephemeral: false,
-  parentThreadId: null,
-  recencyAt: 300,
-  status: { type: 'notLoaded' },
-  source: 'cli'
-}
-const subagentThread = {
-  id: 'thread-api-subagent',
-  name: 'api-go 子任务',
-  preview: '子任务',
-  cwd: '/tmp/api-go',
-  ephemeral: false,
-  parentThreadId: 'thread-api-running',
-  recencyAt: 450,
-  status: { type: 'idle' },
-  source: { subAgent: { thread_spawn: true } }
-}
-const pophieThread = {
-  id: 'thread-pophie',
-  name: 'Pophie 页面',
-  preview: '调整 UI',
-  cwd: '/tmp/pophie',
-  ephemeral: false,
-  parentThreadId: null,
-  recencyAt: 200,
-  status: { type: 'idle' },
-  source: 'vscode'
-}
-
 const rpcCalls = []
 const executions = []
 const restartRequests = []
 const queueNotices = []
-let listedThreads = [
-  mainThread,
-  runningApiThread,
-  idleApiThread,
-  subagentThread,
-  pophieThread
-]
+const storeValues = new Map()
+const apiProjectDir = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'opengit-managed-api-')
+)
 const service = {
+  store: {
+    get(key, fallback) {
+      return storeValues.has(key) ? storeValues.get(key) : fallback
+    },
+    set(key, value) {
+      storeValues.set(key, structuredClone(value))
+    }
+  },
   sessions: new Map([
     ['feishu:work:oc_api', {
       id: 'feishu:work:oc_api',
@@ -139,6 +85,10 @@ const service = {
     return this.sessions.get(sessionId) || null
   },
   activeTasksByThreadId: new Map(),
+  managedProjectTurns: new Map([
+    ['thread-api-managed', {}]
+  ]),
+  processingProjectThreadIds: new Set(),
   requestApplicationRestart: (activeTask) => {
     restartRequests.push(activeTask)
     return {
@@ -148,11 +98,7 @@ const service = {
   },
   request: async (method, params) => {
     rpcCalls.push({ method, params })
-    assert.equal(method, 'thread/list')
-    return {
-      data: listedThreads,
-      nextCursor: null
-    }
+    throw new Error(`project lookup must not inspect Codex defaults: ${method}`)
   },
   enqueueCodexProjectTask: async (payload) => {
     executions.push({
@@ -175,8 +121,7 @@ const service = {
       text: `已执行：${payload.task}`,
       messages: [`已执行：${payload.task}`],
       queuedForActiveThread: (
-        listedThreads.find((thread) => thread.id === payload.threadId)
-          ?.status?.type === 'active'
+        payload.threadId === 'thread-api-managed'
       )
     }
   },
@@ -213,23 +158,27 @@ const activeTask = {
 }
 service.activeTasksByThreadId.set('thread-main', activeTask)
 
+router.registerManagedProjectSession({
+  cwd: apiProjectDir,
+  threadId: 'thread-api-managed',
+  title: 'api-go'
+})
+
 const apiCandidates = await router.findProjectSessions({
   projectQuery: 'api-go'
 })
 assert.deepEqual(
   apiCandidates.map((candidate) => candidate.threadId),
-  ['thread-api-running', 'thread-api-idle'],
-  'main sessions and subagents must not be selected as project sessions'
+  ['thread-api-managed'],
+  'project lookup must return only the app-managed project session'
 )
 assert.equal(apiCandidates[0].status, 'running')
-assert.equal(rpcCalls[0].params.archived, false)
-assert.equal(rpcCalls[0].params.useStateDbOnly, true)
-assert.deepEqual(
-  rpcCalls[0].params.sourceKinds,
-  ['cli', 'vscode', 'exec', 'appServer']
+assert.equal(
+  rpcCalls.length,
+  0,
+  'project lookup must not read the Codex global/default session inventory'
 )
 
-idleApiThread.recencyAt = 600
 const queued = await router.dispatchProjectTask({
   projectQuery: 'api-go',
   task: '继续修复支付接口',
@@ -241,13 +190,12 @@ assert.equal(queued.queuedForActiveThread, true)
 assert.equal(queueNotices.length, 1)
 assert.match(queueNotices[0].text, /当前任务已排队/)
 assert.deepEqual(executions[0], {
-  threadId: 'thread-api-running',
-  cwd: '/tmp/api-go',
+  threadId: 'thread-api-managed',
+  cwd: apiProjectDir,
   task: '继续修复支付接口'
 })
 
-idleApiThread.recencyAt = 300
-runningApiThread.status = { type: 'idle' }
+service.managedProjectTurns.clear()
 activeTask.text = '继续修复测试'
 const reused = await router.dispatchProjectTask({
   projectQuery: 'api-go',
@@ -257,12 +205,11 @@ const reused = await router.dispatchProjectTask({
 assert.equal(reused.status, 'completed')
 assert.equal(reused.reusedExistingSession, true)
 assert.deepEqual(executions[1], {
-  threadId: 'thread-api-running',
-  cwd: '/tmp/api-go',
+  threadId: 'thread-api-managed',
+  cwd: apiProjectDir,
   task: '继续修复测试'
 })
 
-listedThreads = []
 const projectDir = fs.mkdtempSync(
   path.join(os.tmpdir(), 'opengit-project-router-')
 )
@@ -280,32 +227,49 @@ try {
     task: '初始化项目',
     createNew: true
   })
+  assert.equal(
+    storeValues.get('codex-project-sessions-v1')
+      .some((session) => (
+        session.cwd === projectDir
+        && session.threadId === `new:${path.basename(projectDir)}`
+      )),
+    true,
+    'new project sessions must be persisted in the app-owned registry'
+  )
+
+  const restoredRouter = new CodexProjectSessionRouter({
+    service,
+    now: () => now + 1
+  })
+  const restored = await restoredRouter.findProjectSessions({
+    projectQuery: projectDir
+  })
+  assert.equal(restored[0].threadId, `new:${path.basename(projectDir)}`)
+
+  const pathRequired = await router.dispatchProjectTask({
+    projectQuery: 'missing-project',
+    task: '检查项目',
+    activeTask
+  })
+  assert.equal(pathRequired.status, 'project_path_required')
+  assert.equal(executions.length, 3)
+
+  activeTask.text = '只查询会话'
+  const toolResult = await router.handleToolCall({
+    threadId: 'thread-main',
+    tool: 'find_codex_project_sessions',
+    arguments: {
+      projectQuery: 'api-go'
+    }
+  })
+  assert.equal(toolResult.success, true)
+  assert.equal(
+    JSON.parse(toolResult.contentItems[0].text).sessions[0].threadId,
+    'thread-api-managed'
+  )
 } finally {
   fs.rmSync(projectDir, { recursive: true, force: true })
 }
-
-const pathRequired = await router.dispatchProjectTask({
-  projectQuery: 'missing-project',
-  task: '检查项目',
-  activeTask
-})
-assert.equal(pathRequired.status, 'project_path_required')
-assert.equal(executions.length, 3)
-
-listedThreads = [idleApiThread]
-activeTask.text = '只查询会话'
-const toolResult = await router.handleToolCall({
-  threadId: 'thread-main',
-  tool: 'find_codex_project_sessions',
-  arguments: {
-    projectQuery: 'api-go'
-  }
-})
-assert.equal(toolResult.success, true)
-assert.equal(
-  JSON.parse(toolResult.contentItems[0].text).sessions[0].threadId,
-  'thread-api-idle'
-)
 
 activeTask.text = '当前任务状态'
 const executionCountBeforeStatusQuery = executions.length
@@ -585,4 +549,5 @@ assert.equal(
 assert.deepEqual(restartRequests, [activeTask])
 
 router.cleanup()
+fs.rmSync(apiProjectDir, { recursive: true, force: true })
 console.log('codex project session router assertions passed')

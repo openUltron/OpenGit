@@ -18,6 +18,7 @@ const MIGRATION_KEYS = [
   'codex-main-sessions-v2',
   'codex-main-active-session-id-v2',
   'codex-main-session-worker-history-v1',
+  'codex-project-sessions-v1',
   'codex-proactive-notifications-state-v1'
 ]
 const KEYCHAIN_SERVICE = 'com.terraroot3.codexbar.feishu'
@@ -421,9 +422,15 @@ async function createRuntime() {
         sendJson(response, 200, { success: true, state: service.getState() })
         return
       }
-      if (request.method === 'POST' && ['/power/unlock', '/power/resume'].includes(pathname)) {
+      if (request.method === 'POST' && pathname === '/power/unlock') {
         feishuBridge.scheduleRestart(pathname.slice('/power/'.length))
         service.handleScreenUnlock(pathname.slice('/power/'.length))
+        sendJson(response, 200, { success: true, state: service.getState() })
+        return
+      }
+      if (request.method === 'POST' && pathname === '/power/resume') {
+        feishuBridge.scheduleRestart('resume')
+        await service.handleSystemResume('resume')
         sendJson(response, 200, { success: true, state: service.getState() })
         return
       }

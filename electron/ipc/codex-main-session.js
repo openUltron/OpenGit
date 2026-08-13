@@ -45,7 +45,7 @@ const HOST_TASK_STATUS_TOOL = CODEXBAR_STANDALONE
 const HOST_RESTART_TOOL = CODEXBAR_STANDALONE
   ? 'restart_codexbar'
   : 'restart_open_git'
-const PROJECT_ROUTING_TOOL_VERSION = CODEXBAR_STANDALONE ? 7 : 6
+const PROJECT_ROUTING_TOOL_VERSION = CODEXBAR_STANDALONE ? 8 : 7
 const CODEX_MODEL_PLAN_CACHE_MS = 5 * 60 * 1000
 const CODEX_CAPACITY_RETRY_DELAYS_MS = Object.freeze([1500, 4000])
 const CODEX_CAPACITY_FALLBACK_DELAY_MS = 1000
@@ -71,8 +71,8 @@ const MAIN_SESSION_INSTRUCTIONS = [
   `每个 ${HOST_PRODUCT_NAME} 会话都可以绑定一个默认项目。用户要求把某个项目绑定到当前会话时调用 bind_codex_project；查询当前绑定时调用 get_codex_project_binding；解除绑定时调用 unbind_codex_project。`,
   `只有用户明确要求重启整个 ${HOST_PRODUCT_NAME} 应用时才调用 ${HOST_RESTART_TOOL}。不要把重启 Codex server、飞书连接、终端或项目任务误解为重启 ${HOST_PRODUCT_NAME}；调用前应说明其他正在运行的 ${HOST_PRODUCT_NAME} 任务会被中断。`,
   '当前会话绑定项目后，只有已经判定为项目工作指令、且用户没有明确点名其他项目时，才省略 projectQuery 使用绑定项目。用户明确点名其他项目时，以本次点名为准，但不要自动改变原绑定。',
-  `dispatch_codex_project_task 会优先选择该项目正在执行的未归档、未删除会话并自动排队，在其空闲后继续使用同一个会话；没有执行中会话时才恢复最近的旧会话。项目会话正忙时 ${HOST_PRODUCT_NAME} 会立即向用户发送排队提示；不要重复发送同义提示。只要项目存在旧会话，就不得新开项目会话、steer 或在当前路由会话中代执行。`,
-  '用户只查询项目现有 Codex 会话时使用 find_codex_project_sessions。没有旧会话且缺少项目绝对路径时，先向用户询问路径。',
+  `dispatch_codex_project_task 只使用 ${HOST_PRODUCT_NAME} 按项目绝对路径自行登记和维护的专属会话，不得从 Codex Desktop、CLI、IDE 或其他客户端的默认/最近会话中挑选。该项目专属会话正忙时会自动排队，并在空闲后继续使用同一个会话；不要重复发送同义排队提示。`,
+  `用户只查询项目现有 ${HOST_PRODUCT_NAME} 专属会话时使用 find_codex_project_sessions。没有专属会话且缺少项目绝对路径时，先向用户询问路径；创建成功后由 ${HOST_PRODUCT_NAME} 记录项目路径与会话 ID 的映射。`,
   '目标项目任务完成后，把项目会话工具返回的真实 Codex 结果直接总结并回复；不要声称任务由当前主会话执行。',
   '飞书任务可能附带本地文件与本轮专属 outbox；需要回传附件时，只把最终交付文件写入指定 outbox，不要写入临时产物，也不要读取或发送 outbox 之外的本机文件。',
   '每轮最终回答必须是可直接转发给用户的简洁结果总结：先说结果，再列出关键变更、验证状态和仍需用户处理的事项。',
@@ -485,12 +485,10 @@ function normalizeWorkerHistories(value = {}) {
   return normalized
 }
 
-function shouldFallbackFromThreadFork(error) {
-  const message = String(error?.message || '').toLowerCase()
-  return Number(error?.rpcCode) === -32601
-    || /(?:unknown|unsupported|not found|not implemented).{0,40}thread\/fork/.test(message)
-    || /thread\/fork.{0,40}(?:unknown|unsupported|not found|not implemented)/.test(message)
-    || /paginated.{0,40}(?:thread|history)|(?:thread|history).{0,40}paginated/.test(message)
+function isAppServerConnectionError(error) {
+  const message = String(error?.message || error || '').toLowerCase()
+  return /app-server.*(?:请求超时|未连接|未就绪|已退出|初始化超时)/.test(message)
+    || /(?:broken pipe|econnreset|econnrefused|socket hang up|write after end)/.test(message)
 }
 
 function compactSessionText(value, maxLength = 72) {
@@ -682,6 +680,8 @@ class CodexMainSessionService {
     this.resolveChildExit = null
     this.restartTimer = null
     this.restartAttempt = 0
+    this.serverRecoveryPromise = null
+    this.preservePreTurnTasksOnClose = false
     this.shouldRun = false
     this.loadedSessionIds = new Set()
     this.ensureThreadPromises = new Map()
@@ -872,6 +872,7 @@ class CodexMainSessionService {
 
   async handleScreenLock() {
     this.screenLocked = true
+    await this.startServer()
     if (this.config.feishu.autoMonitor?.enabled !== true) {
       this.broadcastState()
       return false
@@ -898,6 +899,25 @@ class CodexMainSessionService {
     this.proactiveNotificationMonitor?.stop?.({ rebaseline: true })
     this.autoMonitorRunning = false
     this.broadcastState()
+    return true
+  }
+
+  async handleSystemResume() {
+    const accountResult = await this.requestWithServerRecovery(
+      'account/read',
+      { refreshToken: false },
+      REQUEST_TIMEOUT_MS
+    )
+    this.account = accountResult?.account || null
+    this.requiresOpenaiAuth = accountResult?.requiresOpenaiAuth !== false
+    if (
+      this.screenLocked
+      && this.config.feishu.autoMonitor?.enabled === true
+    ) {
+      await this.handleScreenLock()
+    } else {
+      this.broadcastState()
+    }
     return true
   }
 
@@ -1787,23 +1807,30 @@ class CodexMainSessionService {
     }
   }
 
-  failPending(error) {
+  failPending(error, { preservePreTurnTasks = false } = {}) {
     for (const pending of this.pendingRequests.values()) {
       clearTimeout(pending.timer)
       pending.reject(error)
     }
     this.pendingRequests.clear()
     for (const activeTask of Array.from(this.activeTasks.values())) {
+      if (
+        preservePreTurnTasks
+        && !String(activeTask.turnId || '').trim()
+        && activeTask.agentMessageIds?.size === 0
+      ) continue
       activeTask.reject(error)
     }
     for (const managedTurn of this.managedProjectTurns.values()) {
       managedTurn.reject(error)
     }
     this.managedProjectTurns.clear()
-    for (const queue of this.projectTaskQueues.values()) {
-      for (const queuedTask of queue.splice(0)) {
-        queuedTask.cancelled = true
-        queuedTask.reject(error)
+    if (!preservePreTurnTasks) {
+      for (const queue of this.projectTaskQueues.values()) {
+        for (const queuedTask of queue.splice(0)) {
+          queuedTask.cancelled = true
+          queuedTask.reject(error)
+        }
       }
     }
     for (const threadId of this.projectThreadWaiters.keys()) {
@@ -1829,7 +1856,9 @@ class CodexMainSessionService {
     this.loadedSessionIds.clear()
     this.stdoutRemainder = ''
     this.startPromise = null
-    this.failPending(error)
+    const preservePreTurnTasks = this.preservePreTurnTasksOnClose === true
+    this.preservePreTurnTasksOnClose = false
+    this.failPending(error, { preservePreTurnTasks })
     this.setServerStatus(wasExpected ? 'stopped' : 'error', wasExpected ? '' : error.message)
     if (!wasExpected) this.scheduleRestart()
   }
@@ -1978,8 +2007,13 @@ class CodexMainSessionService {
     }
   }
 
-  async restartServer() {
+  async restartServer({ preservePreTurnTasks = false } = {}) {
+    const hadChild = Boolean(this.child)
+    this.preservePreTurnTasksOnClose = (
+      preservePreTurnTasks === true && hadChild
+    )
     await this.stopServer()
+    if (!hadChild) this.preservePreTurnTasksOnClose = false
     return this.startServer()
   }
 
@@ -2004,6 +2038,31 @@ class CodexMainSessionService {
         reject(error)
       }
     })
+  }
+
+  async requestWithServerRecovery(
+    method,
+    params = {},
+    timeoutMs = REQUEST_TIMEOUT_MS
+  ) {
+    try {
+      return await this.request(method, params, timeoutMs)
+    } catch (error) {
+      if (!isAppServerConnectionError(error)) throw error
+      this.safeError(
+        `[Codex Main] ${method} 连接异常，正在重建 app-server 后重试:`,
+        error?.message || String(error)
+      )
+      if (!this.serverRecoveryPromise) {
+        this.serverRecoveryPromise = this.restartServer({
+          preservePreTurnTasks: true
+        }).finally(() => {
+          this.serverRecoveryPromise = null
+        })
+      }
+      await this.serverRecoveryPromise
+      return this.request(method, params, timeoutMs)
+    }
   }
 
   async refreshAccount() {
@@ -2253,7 +2312,7 @@ class CodexMainSessionService {
     }
     if (storedThreadId) {
       try {
-        const result = await this.request('thread/resume', {
+        const result = await this.requestWithServerRecovery('thread/resume', {
           threadId: storedThreadId,
           cwd,
           approvalPolicy: this.config.approvalPolicy,
@@ -2274,7 +2333,7 @@ class CodexMainSessionService {
       }
     }
 
-    const result = await this.request('thread/start', {
+    const result = await this.requestWithServerRecovery('thread/start', {
       cwd,
       approvalPolicy: this.config.approvalPolicy,
       developerInstructions: MAIN_SESSION_INSTRUCTIONS,
@@ -2314,7 +2373,6 @@ class CodexMainSessionService {
   }
 
   async createWorkerThread(task, cwd) {
-    const parentThreadId = await this.ensureThread(task.sessionId)
     const commonParams = {
       cwd,
       approvalPolicy: this.config.approvalPolicy,
@@ -2323,28 +2381,13 @@ class CodexMainSessionService {
       ephemeral: true,
       threadSource: `${HOST_THREAD_SOURCE_PREFIX}_feishu_worker`
     }
-    try {
-      const forked = await this.request('thread/fork', {
-        threadId: parentThreadId,
-        ...commonParams
-      }, 60 * 1000)
-      const threadId = String(forked?.thread?.id || '').trim()
-      if (!threadId) throw new Error('Codex app-server 未返回子会话 ID')
-      return { threadId, parentThreadId, forked: true }
-    } catch (error) {
-      if (!shouldFallbackFromThreadFork(error)) throw error
-      this.safeError(
-        '[Codex Main] 当前父会话无法 fork，改用独立临时 worker:',
-        error.message
-      )
-      const started = await this.request('thread/start', {
-        ...commonParams,
-        dynamicTools: CODEX_PROJECT_DYNAMIC_TOOLS
-      }, 60 * 1000)
-      const threadId = String(started?.thread?.id || '').trim()
-      if (!threadId) throw new Error('Codex app-server 未返回 worker 会话 ID')
-      return { threadId, parentThreadId, forked: false }
-    }
+    const started = await this.requestWithServerRecovery('thread/start', {
+      ...commonParams,
+      dynamicTools: CODEX_PROJECT_DYNAMIC_TOOLS
+    }, 60 * 1000)
+    const threadId = String(started?.thread?.id || '').trim()
+    if (!threadId) throw new Error('Codex app-server 未返回 worker 会话 ID')
+    return { threadId, parentThreadId: '', forked: false }
   }
 
   getProjectTaskQueue(threadId) {
@@ -2436,7 +2479,7 @@ class CodexMainSessionService {
     let waited = false
     while (true) {
       if (queuedTask?.cancelled === true) return waited
-      const result = await this.request('thread/read', {
+      const result = await this.requestWithServerRecovery('thread/read', {
         threadId: normalizedThreadId,
         includeTurns: false
       }, 60 * 1000)
@@ -2572,7 +2615,7 @@ class CodexMainSessionService {
       throw new Error(`项目工作目录不存在：${requestedCwd}`)
     }
     if (createNew) {
-      const started = await this.request('thread/start', {
+      const started = await this.requestWithServerRecovery('thread/start', {
         cwd: resolvedCwd,
         approvalPolicy: this.config.approvalPolicy,
         sandbox: this.config.sandboxMode,
@@ -2586,6 +2629,11 @@ class CodexMainSessionService {
       if (!resolvedThreadId) {
         throw new Error('Codex app-server 未返回新项目会话 ID')
       }
+      this.projectSessionRouter?.registerManagedProjectSession?.({
+        cwd: resolvedCwd,
+        threadId: resolvedThreadId,
+        title: path.basename(resolvedCwd)
+      })
       try {
         await this.request('thread/name/set', {
           threadId: resolvedThreadId,
@@ -2602,7 +2650,7 @@ class CodexMainSessionService {
         error.code = 'CODEX_PROJECT_THREAD_ACTIVE'
         throw error
       }
-      const resumed = await this.request('thread/resume', {
+      const resumed = await this.requestWithServerRecovery('thread/resume', {
         threadId: resolvedThreadId,
         cwd: resolvedCwd,
         approvalPolicy: this.config.approvalPolicy,
@@ -3221,12 +3269,9 @@ function registerCodexPowerMonitorHandlers({
     }
   }
   const handleResume = () => {
-    try {
-      sessionController.scheduleFeishuRestart?.('resume')
-      sessionController.handleScreenUnlock?.('resume')
-    } catch (error) {
-      reportFailure('亮屏恢复暂停自动监控', error)
-    }
+    sessionController.scheduleFeishuRestart?.('resume')
+    Promise.resolve(sessionController.handleSystemResume?.('resume'))
+      .catch((error) => reportFailure('系统恢复 Codex app-server', error))
   }
 
   powerMonitor.on('lock-screen', handleLock)
@@ -3414,6 +3459,7 @@ function registerCodexMainSessionHandlers({
     },
     handleScreenLock: () => service.handleScreenLock(),
     handleScreenUnlock: () => service.handleScreenUnlock(),
+    handleSystemResume: () => service.handleSystemResume(),
     scheduleFeishuRestart: (reason) => (
       feishuBridge.scheduleRestart?.(reason)
     ),
@@ -3430,6 +3476,7 @@ module.exports = {
   buildCodexTaskInput,
   isCodexCapacityError,
   selectCodexCapacityModelPlan,
+  isAppServerConnectionError,
   extractThreadMessages,
   normalizeStoredSessions,
   normalizeProjectBinding,

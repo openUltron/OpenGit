@@ -8,6 +8,7 @@ const THREAD_PAGE_LIMIT = 100
 const MAX_THREAD_PAGES = 20
 const DEFAULT_RESULT_LIMIT = 8
 const MAX_RESULT_LIMIT = 20
+const PROJECT_SESSIONS_STORE_KEY = 'codex-project-sessions-v1'
 const SOURCE_KINDS = Object.freeze([
   'cli',
   'vscode',
@@ -29,7 +30,8 @@ const CODEX_PROJECT_DYNAMIC_TOOLS = Object.freeze([
     type: 'function',
     name: 'find_codex_project_sessions',
     description: [
-      '查询某个项目尚未归档、尚未删除的 Codex 会话。',
+      `查询某个项目由 ${HOST_PRODUCT_NAME} 自行登记和维护的专属 Codex 会话。`,
+      '不会查询或采用 Codex Desktop、CLI、IDE 等其他客户端保存的默认/最近会话。',
       '用户只想查看项目会话，或执行任务前需要确认候选会话时调用。',
       'projectQuery 应只填写项目名或绝对路径，不要填写完整任务描述；省略时查询当前会话绑定的默认项目。'
     ].join(''),
@@ -295,6 +297,31 @@ function normalizeCandidate(thread = {}, score = 0) {
   }
 }
 
+function normalizeManagedProjectSessions(value = []) {
+  const source = Array.isArray(value) ? value : []
+  const sessions = []
+  const seenCwds = new Set()
+  for (const item of source) {
+    if (!item || typeof item !== 'object') continue
+    const requestedCwd = String(item.cwd || '').trim()
+    const cwd = requestedCwd && path.isAbsolute(requestedCwd)
+      ? path.resolve(requestedCwd)
+      : ''
+    const threadId = String(item.threadId || '').trim()
+    if (!cwd || !threadId || seenCwds.has(cwd)) continue
+    seenCwds.add(cwd)
+    const createdAt = Number(item.createdAt) || Date.now()
+    sessions.push({
+      cwd,
+      threadId,
+      title: compactText(item.title || path.basename(cwd), 100),
+      createdAt,
+      updatedAt: Number(item.updatedAt) || createdAt
+    })
+  }
+  return sessions
+}
+
 function normalizeGlobalCodexTask(thread = {}, lifecycle = {}) {
   const cwd = String(thread.cwd || '').trim()
   return {
@@ -370,6 +397,37 @@ class CodexProjectSessionRouter {
         safeLog: (...args) => this.service?.safeLog?.(...args),
         safeError: (...args) => this.service?.safeError?.(...args)
       })
+    this.managedProjectSessions = new Map(
+      normalizeManagedProjectSessions(
+        this.service?.store?.get?.(PROJECT_SESSIONS_STORE_KEY, [])
+      ).map((session) => [session.cwd, session])
+    )
+  }
+
+  persistManagedProjectSessions() {
+    this.service?.store?.set?.(
+      PROJECT_SESSIONS_STORE_KEY,
+      Array.from(this.managedProjectSessions.values())
+    )
+  }
+
+  registerManagedProjectSession({ cwd, threadId, title = '' } = {}) {
+    const projectCwd = resolveExistingDirectory(cwd)
+    const normalizedThreadId = String(threadId || '').trim()
+    if (!projectCwd || !normalizedThreadId) {
+      throw new Error('无法登记项目专属会话：项目路径或会话 ID 无效')
+    }
+    const previous = this.managedProjectSessions.get(projectCwd)
+    const session = {
+      cwd: projectCwd,
+      threadId: normalizedThreadId,
+      title: compactText(title || previous?.title || path.basename(projectCwd), 100),
+      createdAt: Number(previous?.createdAt) || this.now(),
+      updatedAt: this.now()
+    }
+    this.managedProjectSessions.set(projectCwd, session)
+    this.persistManagedProjectSessions()
+    return { ...session }
   }
 
   getManagedMainThreadIds() {
@@ -463,16 +521,21 @@ class CodexProjectSessionRouter {
   } = {}) {
     const query = normalizeProjectQuery(projectQuery)
     if (!query) throw new Error('请提供项目名或项目绝对路径')
-    const excludedThreadIds = this.getManagedMainThreadIds()
     const candidates = []
-    for (const thread of await this.listThreads()) {
-      const threadId = String(thread?.id || '').trim()
-      if (
-        !threadId
-        || excludedThreadIds.has(threadId)
-        || thread?.ephemeral === true
-        || String(thread?.parentThreadId || '').trim()
-      ) continue
+    for (const session of this.managedProjectSessions.values()) {
+      const thread = {
+        id: session.threadId,
+        name: session.title,
+        cwd: session.cwd,
+        recencyAt: session.updatedAt,
+        status: {
+          type: (
+            this.service?.managedProjectTurns?.has?.(session.threadId)
+            || this.service?.processingProjectThreadIds?.has?.(session.threadId)
+          ) ? 'active' : 'idle'
+        },
+        source: HOST_TASK_SOURCE
+      }
       const score = scoreProjectThread(thread, query)
       if (!score) continue
       candidates.push(normalizeCandidate(thread, score))
@@ -960,6 +1023,11 @@ class CodexProjectSessionRouter {
         threadId: String(result?.threadId || '').trim(),
         status: 'completed'
       })
+      this.registerManagedProjectSession({
+        cwd: projectCwd,
+        threadId: result?.threadId,
+        title: path.basename(projectCwd)
+      })
     } catch (error) {
       this.setProjectRouteState(activeTask, {
         status: 'error',
@@ -1087,6 +1155,7 @@ module.exports = {
     normalizeThreadStatus,
     scoreProjectThread,
     normalizeCandidate,
+    normalizeManagedProjectSessions,
     normalizeGlobalCodexTask,
     selectProjectCandidate,
     resolveExistingDirectory,

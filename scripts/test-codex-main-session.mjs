@@ -11,6 +11,7 @@ const {
   buildTurnSandboxPolicy,
   buildCodexTaskInput,
   isCodexCapacityError,
+  isAppServerConnectionError,
   selectCodexCapacityModelPlan,
   extractThreadMessages,
   normalizeStoredSessions,
@@ -55,6 +56,16 @@ assert.equal(
     message: 'Selected model is at capacity. Please try a different model.'
   }),
   true
+)
+assert.equal(
+  isAppServerConnectionError(
+    new Error('Codex app-server 请求超时：thread/start')
+  ),
+  true
+)
+assert.equal(
+  isAppServerConnectionError(new Error('invalid request parameters')),
+  false
 )
 assert.equal(
   isCodexCapacityError({
@@ -333,6 +344,50 @@ assert.equal(
   'the deprecated single-session thread key should be removed'
 )
 
+const recoveryLogs = []
+const recoveryService = new CodexMainSessionService({
+  store: new MemoryStore(),
+  getMainWindow: () => null,
+  safeError: (...args) => recoveryLogs.push(args.join(' '))
+})
+let recoveryRequestCount = 0
+let recoveryRestartCount = 0
+recoveryService.request = async (method) => {
+  recoveryRequestCount += 1
+  if (recoveryRequestCount === 1) {
+    throw new Error(`Codex app-server 请求超时：${method}`)
+  }
+  return { thread: { id: 'thread-after-recovery' } }
+}
+recoveryService.restartServer = async ({ preservePreTurnTasks } = {}) => {
+  recoveryRestartCount += 1
+  assert.equal(preservePreTurnTasks, true)
+  return true
+}
+assert.deepEqual(
+  await recoveryService.requestWithServerRecovery('thread/start', {}, 1000),
+  { thread: { id: 'thread-after-recovery' } }
+)
+assert.equal(recoveryRequestCount, 2)
+assert.equal(recoveryRestartCount, 1)
+assert.match(recoveryLogs[0], /重建 app-server 后重试/)
+
+let semanticRequestCount = 0
+recoveryService.request = async () => {
+  semanticRequestCount += 1
+  throw new Error('invalid request parameters')
+}
+await assert.rejects(
+  recoveryService.requestWithServerRecovery('thread/start'),
+  /invalid request parameters/
+)
+assert.equal(semanticRequestCount, 1)
+assert.equal(
+  recoveryRestartCount,
+  1,
+  'semantic RPC failures must not restart app-server'
+)
+
 const notificationService = new CodexMainSessionService({
   store: new MemoryStore(),
   getMainWindow: () => null
@@ -437,9 +492,6 @@ let capacityTurnSequence = 0
 capacityRetryService.request = async (method, params) => {
   capacityRetryRequests.push({ method, params })
   if (method === 'thread/start') {
-    return { thread: { id: 'thread-capacity-parent' } }
-  }
-  if (method === 'thread/fork') {
     return { thread: { id: 'thread-capacity-worker' } }
   }
   if (method === 'model/list') {
@@ -901,6 +953,9 @@ const unregisterPowerMonitor = registerCodexPowerMonitorHandlers({
     handleScreenUnlock: (reason) => {
       controllerCalls.push(`unlock:${reason}`)
     },
+    handleSystemResume: (reason) => {
+      controllerCalls.push(`system:${reason}`)
+    },
     scheduleFeishuRestart: (reason) => {
       controllerCalls.push(`restart:${reason}`)
     }
@@ -916,7 +971,7 @@ assert.deepEqual(controllerCalls, [
   'restart:unlock-screen',
   'unlock:unlock-screen',
   'restart:resume',
-  'unlock:resume'
+  'system:resume'
 ])
 unregisterPowerMonitor()
 fakePowerMonitor.emit('lock-screen')
@@ -1055,16 +1110,8 @@ let concurrentWorkerSequence = 0
 concurrentWorkerService.request = async (method, params) => {
   concurrentWorkerRequests.push({ method, params })
   if (method === 'thread/start') {
-    return { thread: { id: 'thread-feishu-parent' } }
-  }
-  if (method === 'thread/fork') {
     concurrentWorkerSequence += 1
-    return {
-      thread: {
-        id: `thread-feishu-worker-${concurrentWorkerSequence}`,
-        forkedFromId: params.threadId
-      }
-    }
+    return { thread: { id: `thread-feishu-worker-${concurrentWorkerSequence}` } }
   }
   if (method === 'turn/start') {
     return {
@@ -1109,20 +1156,22 @@ for (let index = 0; index < 20; index += 1) {
 const initialForkRequests = concurrentWorkerRequests.filter(
   ({ method }) => method === 'thread/fork'
 )
-assert.equal(initialForkRequests.length, 2)
+assert.equal(initialForkRequests.length, 0)
 assert.equal(
   concurrentWorkerRequests.filter(({ method }) => method === 'thread/start')
     .length,
-  1,
-  'parallel Feishu tasks should share one parent thread and create worker forks'
+  2,
+  'parallel Feishu tasks should start independent workers without a saved parent thread'
 )
 assert.equal(
-  initialForkRequests.every(({ params }) => (
-    params.threadId === 'thread-feishu-parent'
-    && params.ephemeral === true
+  concurrentWorkerRequests
+    .filter(({ method }) => method === 'thread/start')
+    .every(({ params }) => (
+      params.ephemeral === true
+      && Array.isArray(params.dynamicTools)
   )),
   true,
-  'each Feishu task should fork an ephemeral worker from the conversation parent'
+  'each Feishu task should use a standalone ephemeral worker with routing tools'
 )
 assert.equal(
   concurrentWorkerService.getActiveTasksForSession(concurrentWorkerChat.id).length,
